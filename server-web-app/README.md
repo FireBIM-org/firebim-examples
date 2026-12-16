@@ -1,0 +1,45 @@
+# Server-side web app
+
+A web app with its own backend that signs users in with FireBIM and calls the FireBIM API for them: authorization
+code with PKCE as a confidential client. Python with [Flask](https://flask.palletsprojects.com/) and
+[Authlib](https://docs.authlib.org/).
+
+The tokens stay on the server. The browser only gets a session cookie, and the client secret never leaves the server.
+This is the safest choice for a web app that has a backend anyway.
+
+## Register your app
+
+1. Sign in at [app.firebim.org](https://app.firebim.org) and open **Developer**.
+2. Create an app of the type **Confidential** with the scopes it needs, for example `models:read`, and
+   - redirect URI: `http://localhost:5001/callback`
+   - post-logout redirect URI: `http://localhost:5001/`
+
+   Plain `http` is accepted only for `localhost` and `127.0.0.1`, for development. In production these are your site's
+   HTTPS addresses, for example `https://example.com/callback`.
+3. Copy the client id and the secret. The secret is shown only once.
+
+## Run it
+
+```bash
+cp .env.example .env        # then fill in the client id, the secret and FLASK_SECRET_KEY
+uv run --env-file .env app.py
+```
+
+Then open <http://localhost:5001>. Without [uv](https://docs.astral.sh/uv/): `pip install authlib flask requests`, set
+the variables from `.env.example` in your environment and run `python app.py`.
+
+The example keeps tokens in a dictionary in memory, so they are lost when it restarts. A real app stores them in its
+database or cache, encrypted, and runs behind HTTPS with a production web server. FireBIM rotates refresh tokens: each
+one works once, and using an old one again ends that sign-in. So always store the new tokens after a refresh,
+and make sure two requests for the same user do not refresh at the same time.
+
+## What it shows
+
+| Situation | What the app does |
+| --- | --- |
+| The access token expires (after about 5 minutes) | Authlib refreshes it before the next API call and the app stores the new tokens |
+| The user withdrew the app's access, or the session at FireBIM ended | The refresh fails with `invalid_grant`, or the API answers 401; the app forgets the tokens and asks the user to sign in again |
+| A scope is refused (`invalid_scope`) | The sign-in returns with that error and the app says so |
+| The user declines on the consent screen (`access_denied`) | It says so |
+| The API answers 403, for example for `GET /demo/approved` in an unapproved app | It says the data is not available to this app |
+| Sign out | It forgets the tokens and ends the session at FireBIM |
