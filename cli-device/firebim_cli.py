@@ -1,0 +1,148 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["authlib>=1.6", "requests>=2.32"]
+# ///
+"""A command-line tool that signs in with the device flow (RFC 8628), keeps the login between runs and calls the
+FireBIM API as the signed-in user.
+
+    firebim_cli.py           sign in if needed, then show who you are and your IFC models
+    firebim_cli.py logout    sign out: revoke the login and delete it from this computer
+"""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+import requests
+from authlib.integrations.requests_client import OAuth2Session, OAuthError
+
+ISSUER = os.environ.get("FIREBIM_ISSUER", "https://auth.firebim.org/realms/firebim")
+API_URL = os.environ.get("FIREBIM_API_URL", "https://api.firebim.org")
+CLIENT_ID = os.environ["FIREBIM_CLIENT_ID"]
+# offline_access keeps the login valid after the browser session ends; the user can withdraw it at any time.
+SCOPE = os.environ.get("FIREBIM_SCOPE", "openid offline_access models:read")
+TOKEN_FILE = Path(os.environ.get("FIREBIM_TOKEN_FILE", Path.home() / ".config" / "firebim-example" / "token.json"))
+DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+
+
+class SignInAgain(Exception):
+    """The saved login no longer works: the user withdrew the app's access, or the login expired."""
+
+
+def save_token(token: dict, **_) -> None:
+    TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # Readable by you only. A real tool can keep it in the system keychain instead (for example with `keyring`).
+    with os.fdopen(os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+        json.dump(token, file)
+
+
+def load_token() -> dict | None:
+    return json.loads(TOKEN_FILE.read_text()) if TOKEN_FILE.exists() else None
+
+
+def sign_in(client: OAuth2Session, metadata: dict) -> None:
+    response = client.post(
+        metadata["device_authorization_endpoint"],
+        withhold_token=True,
+        data={"client_id": CLIENT_ID, "scope": SCOPE},
+        timeout=10,
+    )
+    if response.status_code in (400, 401):
+        error = response.json()
+        if error.get("error") == "invalid_scope":
+            sys.exit(f"Scope refused: {error.get('error_description')}. Ask only for scopes your app has been granted.")
+        # For example unauthorized_client: the device flow is not turned on for this app.
+        sys.exit(f"Sign-in could not start: {error.get('error')}: {error.get('error_description')}")
+    response.raise_for_status()
+    device = response.json()
+    print(f"To sign in, open {device['verification_uri_complete']}")
+    print(f"or open {device['verification_uri']} and enter the code {device['user_code']}")
+
+    interval = device.get("interval", 5)
+    while True:
+        time.sleep(interval)
+        try:
+            token = client.fetch_token(grant_type=DEVICE_CODE_GRANT, device_code=device["device_code"])
+            break
+        except OAuthError as error:
+            if error.error == "authorization_pending":
+                continue
+            if error.error == "slow_down":
+                interval += 5
+                continue
+            if error.error == "access_denied":
+                sys.exit("Sign-in was cancelled in the browser.")
+            if error.error == "expired_token":
+                sys.exit("The code expired before sign-in finished. Run the command again.")
+            raise
+    save_token(token)
+    print("Signed in.")
+
+
+def api_get(client: OAuth2Session, path: str):
+    try:
+        # Authlib refreshes an expired access token before sending, and saves the new one through save_token.
+        response = client.get(f"{API_URL}{path}", timeout=30)
+        if response.status_code == 401:
+            # Refused before it expired by our clock (for example, revoked): refresh and try once more.
+            client.refresh_token()
+            response = client.get(f"{API_URL}{path}", timeout=30)
+    except OAuthError as error:
+        if error.error == "invalid_grant":
+            raise SignInAgain from error
+        raise
+    if response.status_code == 401:
+        raise SignInAgain
+    if response.status_code == 403:
+        # The token lacks a scope this endpoint needs, or the user may not see this data.
+        print(f"GET {path} refused: {response.json()['detail']}")
+        return None
+    response.raise_for_status()
+    return response.json()
+
+
+def sign_out(client: OAuth2Session, metadata: dict) -> None:
+    if client.token:
+        # Revoking the refresh token ends this app's login at FireBIM, not only on this computer.
+        client.revoke_token(metadata["revocation_endpoint"], token_type_hint="refresh_token")
+    TOKEN_FILE.unlink(missing_ok=True)
+    print("Signed out.")
+
+
+def main() -> None:
+    discovery = requests.get(f"{ISSUER}/.well-known/openid-configuration", timeout=10)
+    discovery.raise_for_status()
+    metadata = discovery.json()
+    # A public client: no secret, the client id is sent in the request body.
+    client = OAuth2Session(
+        CLIENT_ID,
+        scope=SCOPE,
+        token=load_token(),
+        token_endpoint_auth_method="none",
+        token_endpoint=metadata["token_endpoint"],
+        update_token=save_token,
+    )
+    if sys.argv[1:] == ["logout"]:
+        sign_out(client, metadata)
+        return
+    if not client.token:
+        sign_in(client, metadata)
+
+    try:
+        if me := api_get(client, "/users/me"):
+            print(f"Signed in as {me['username']} with the scopes {me['scopes']}")
+        if (models := api_get(client, "/ifc-models")) is not None:
+            print(f"{len(models)} IFC models: {[model['filename'] for model in models]}")
+        # Needs demo:approved, a scope only approved apps can get: an unapproved app sees the refusal.
+        if (demo := api_get(client, "/demo/approved")) is not None:
+            print(f"Approved apps only: {demo['message']}")
+    except SignInAgain:
+        # Typically the user removed this app's access, or the login was unused for too long.
+        TOKEN_FILE.unlink(missing_ok=True)
+        sys.exit("Your saved login no longer works. Run the command again to sign in.")
+
+
+if __name__ == "__main__":
+    main()
