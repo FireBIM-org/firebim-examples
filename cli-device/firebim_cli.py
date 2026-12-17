@@ -104,11 +104,28 @@ def api_get(client: OAuth2Session, path: str):
 
 
 def sign_out(client: OAuth2Session, metadata: dict) -> None:
-    if client.token:
+    if not client.token:
+        print("Not signed in.")
+        return
+    revoked = False
+    try:
         # Revoking the refresh token ends this app's login at FireBIM, not only on this computer.
-        client.revoke_token(metadata["revocation_endpoint"], token_type_hint="refresh_token")
-    TOKEN_FILE.unlink(missing_ok=True)
-    print("Signed out.")
+        response = client.revoke_token(metadata["revocation_endpoint"], token_type_hint="refresh_token", timeout=10)
+        revoked = response.ok
+        if not revoked:
+            print(f"FireBIM did not revoke the login: HTTP {response.status_code} {response.text}")
+    except requests.RequestException as error:
+        print(f"Could not reach FireBIM to revoke the login: {error}")
+    finally:
+        # Whatever happened at FireBIM, delete the login from this computer.
+        TOKEN_FILE.unlink(missing_ok=True)
+    if revoked:
+        print("Signed out: FireBIM revoked the login, and it is deleted from this computer.")
+    else:
+        print(
+            "Signed out on this computer only. To end the login at FireBIM too, remove this app under "
+            "Apps you have approved in the FireBIM web app."
+        )
 
 
 def main() -> None:

@@ -43,7 +43,7 @@ package. The `offline_access` scope lets the saved login outlive the browser ses
 | A scope is refused (`invalid_scope`) | It stops and says so; ask only for scopes your app has been granted |
 | The user cancels in the browser, or the code expires | It stops and says so |
 | The API answers 403, for example for `GET /demo/approved` in an unapproved app | It prints the reason: the token lacks a scope the endpoint needs |
-| `logout` | It revokes the refresh token at FireBIM and deletes the saved login |
+| `logout` | It revokes the refresh token at FireBIM and deletes the saved login. It says whether FireBIM confirmed the revocation; the saved login is deleted either way |
 
 Users see and withdraw the apps they have allowed under **Apps you have approved** in the account menu of the FireBIM
 web app.
