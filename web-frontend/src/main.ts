@@ -19,7 +19,20 @@ const userManager = new UserManager({
   automaticSilentRenew: false,
 });
 
+// The bodies of the API responses this example reads.
+type Me = { username: string; scopes: string[] };
+type IfcModel = { filename: string };
+type Demo = { message: string };
+// Every refusal from the API has this body; "code" says why.
+type ApiError = { detail: string; code?: string };
+
 class SignInAgain extends Error {}
+// The API refused the request, for example because this app is suspended or has reached its user limit.
+class Refused extends Error {
+  constructor(readonly error: ApiError) {
+    super(error.detail);
+  }
+}
 
 const element = (id: string) => document.getElementById(id)!;
 
@@ -56,36 +69,58 @@ async function getAccessToken(forceRefresh = false): Promise<string> {
   }
 }
 
-// Returns the response body, or null when the API refuses (403): the token lacks a scope this endpoint needs,
-// or the user may not see the data.
-async function apiGet(path: string): Promise<any> {
+async function errorOf(response: Response): Promise<ApiError> {
+  return response.json().catch(() => ({ detail: `${response.status} ${response.statusText}` }));
+}
+
+// Returns the response body. Throws SignInAgain or Refused when the API refuses the request.
+async function apiGet<T>(path: string): Promise<T> {
   const get = async (token: string) => fetch(`${apiUrl}${path}`, { headers: { Authorization: `Bearer ${token}` } });
   let response = await get(await getAccessToken());
+  if (response.ok) return response.json();
+  let error = await errorOf(response);
   if (response.status === 401) {
     // Refused although it had not expired by our clock (for example, revoked): refresh and try once more.
     response = await get(await getAccessToken(true));
+    if (response.ok) return response.json();
+    error = await errorOf(response);
   }
   if (response.status === 401) throw new SignInAgain();
-  if (response.status === 403) return null;
-  if (!response.ok) throw new Error(`GET ${path}: ${response.status}`);
-  return response.json();
+  if (response.status === 403) throw new Refused(error);
+  throw new Error(`GET ${path}: ${response.status} ${error.detail}`);
+}
+
+// Returns null when the token lacks a scope this endpoint needs, so that part of the app is not available. Any other
+// refusal concerns the whole app or account, and is thrown.
+async function apiGetIfAllowed<T>(path: string): Promise<T | null> {
+  try {
+    return await apiGet<T>(path);
+  } catch (error) {
+    if (error instanceof Refused && error.error.code === "INSUFFICIENT_SCOPE") return null;
+    throw error;
+  }
 }
 
 async function showUser() {
   try {
-    const me = await apiGet("/users/me");
+    const me = await apiGet<Me>("/users/me");
     element("user").textContent = `Signed in as ${me.username} with the scopes ${me.scopes.join(", ")}.`;
-    const models = await apiGet("/ifc-models");
+    const models = await apiGetIfAllowed<IfcModel[]>("/ifc-models");
     element("models").textContent = models
-      ? `${models.length} IFC models: ${models.map((model: { filename: string }) => model.filename).join(", ")}`
+      ? `${models.length} IFC models: ${models.map((model) => model.filename).join(", ")}`
       : "This app may not read your IFC models.";
     // Needs demo:approved, a scope only approved apps can get: an unapproved app sees the refusal.
-    const demo = await apiGet("/demo/approved");
+    const demo = await apiGetIfAllowed<Demo>("/demo/approved");
     element("demo").textContent = demo
       ? `Approved apps only: ${demo.message}`
       : "The approved-apps demo needs the scope demo:approved, which only approved apps can get.";
     show("", true);
   } catch (error) {
+    if (error instanceof Refused) {
+      // For example "This app is suspended": signing in again does not help, so show what the API said.
+      for (const id of ["user", "models", "demo"]) element(id).textContent = "";
+      return show(`FireBIM refused this app: ${error.message}`, true);
+    }
     if (!(error instanceof SignInAgain)) throw error;
     await userManager.removeUser();
     show("Your FireBIM session has ended. Please sign in again.");

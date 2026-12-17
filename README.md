@@ -84,9 +84,13 @@ Access tokens last about 5 minutes. Each example shows how to handle these cases
 | --- | --- | --- |
 | The access token has expired | The API answers 401 | Get a new one with the refresh token (users) or a new token request (service accounts), then retry once. The libraries do most of this |
 | A scope is refused | `invalid_scope` from the sign-in or the token endpoint | Ask only for the scopes your app has; for approval-required scopes, ask for approval |
-| The API needs a scope your token lacks | The API answers 403, with `WWW-Authenticate: Bearer error="insufficient_scope"` | Tell the user that part is not available, or ask for the scope at the next sign-in |
+| The API needs a scope your token lacks | The API answers 403 with the code `INSUFFICIENT_SCOPE` and `WWW-Authenticate: Bearer error="insufficient_scope"` | Tell the user that part is not available, or ask for the scope at the next sign-in |
+| Your app is suspended, or has reached the user limit of unapproved apps | The API answers 403 with another code, such as `CLIENT_SUSPENDED` or `APP_USER_CAP_REACHED` | Show the user the API's `detail`; signing in again does not help |
 | The user withdrew your app's access, or their session ended | Refreshing fails with `invalid_grant` | Drop the saved tokens and ask the user to sign in again; they will see the consent screen again |
 | The user declined on the consent screen | `access_denied` at the redirect | Tell the user the app cannot work without it |
+
+The API's error responses are JSON with a `detail` for people and a `code` for your program, for example
+`{"detail": "This app is suspended", "code": "CLIENT_SUSPENDED"}`.
 
 Users see the apps they have allowed under **Apps you have approved** in the account menu of the FireBIM web app,
 and can withdraw access there at any time.

@@ -41,5 +41,6 @@ and make sure two requests for the same user do not refresh at the same time.
 | The user withdrew the app's access, or the session at FireBIM ended | The refresh fails with `invalid_grant`, or the API answers 401; the app forgets the tokens and asks the user to sign in again |
 | A scope is refused (`invalid_scope`) | The sign-in returns with that error and the app says so |
 | The user declines on the consent screen (`access_denied`) | It says so |
-| The API answers 403, for example for `GET /demo/approved` in an unapproved app | It says the data is not available to this app |
+| The API answers 403 `INSUFFICIENT_SCOPE`, for example for `GET /demo/approved` in an unapproved app | It says the data is not available to this app |
+| The API answers 403 with another code, for example because the app is suspended | It shows the API's reason and stops |
 | Sign out | It forgets the tokens and ends the session at FireBIM |

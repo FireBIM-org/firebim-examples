@@ -53,6 +53,8 @@ PAGE = """<!doctype html>
   {% else %}<p>{{ models | length }} IFC models: {{ models | map(attribute="filename") | join(", ") }}</p>{% endif %}
   {% if demo is none %}<p>The approved-apps demo needs the scope demo:approved, which only approved apps can get.</p>
   {% else %}<p>Approved apps only: {{ demo.message }}</p>{% endif %}
+{% endif %}
+{% if signed_in %}
   <form method="post" action="{{ url_for('logout') }}"><button>Sign out</button></form>
 {% else %}
   <p><a href="{{ url_for('login') }}">Sign in with FireBIM</a></p>
@@ -62,14 +64,23 @@ PAGE = """<!doctype html>
 
 def signed_out_page(message: str):
     TOKENS.pop(session.pop("sid", ""), None)
-    return render_template_string(PAGE, message=message, me=None)
+    return render_template_string(PAGE, message=message)
 
 
 class SignInAgain(Exception):
     """The user's tokens no longer work: they withdrew this app's access, or their FireBIM session ended."""
 
 
+class Refused(Exception):
+    """The API refused the request (403), for example because this app is suspended or has reached its user limit."""
+
+    def __init__(self, detail: str, code: str | None):
+        super().__init__(detail)
+        self.code = code
+
+
 def api_get(path: str):
+    """The response body. Raises SignInAgain or Refused when the API refuses the request."""
     try:
         # Pass the stored token each time, so that a call after a refresh uses the new refresh token.
         response = oauth.firebim.get(f"{API_URL}{path}", token=current_token(), timeout=30)
@@ -80,23 +91,38 @@ def api_get(path: str):
     if response.status_code == 401:
         raise SignInAgain
     if response.status_code == 403:
-        # The token lacks a scope this endpoint needs, or the user may not see this data.
-        return None
+        # Every refusal from the API has a JSON body with "detail" and a "code" that says why.
+        error = response.json() if "json" in response.headers.get("Content-Type", "") else {}
+        raise Refused(error.get("detail", response.reason), error.get("code"))
     response.raise_for_status()
     return response.json()
+
+
+def api_get_if_allowed(path: str):
+    """Like api_get, but None when the token lacks a scope this endpoint needs: that part of the app is not available.
+    Any other refusal concerns the whole app or account, and is raised."""
+    try:
+        return api_get(path)
+    except Refused as error:
+        if error.code == "INSUFFICIENT_SCOPE":
+            return None
+        raise
 
 
 @app.route("/")
 def index():
     if not current_token():
-        return render_template_string(PAGE, message=None, me=None)
+        return render_template_string(PAGE)
     try:
         me = api_get("/users/me")
-        models = api_get("/ifc-models")
-        demo = api_get("/demo/approved")
+        models = api_get_if_allowed("/ifc-models")
+        demo = api_get_if_allowed("/demo/approved")
     except SignInAgain:
         return signed_out_page("Your FireBIM session has ended. Please sign in again.")
-    return render_template_string(PAGE, message=None, me=me, models=models, demo=demo)
+    except Refused as error:
+        # For example "This app is suspended": signing in again does not help, so show what the API said.
+        return render_template_string(PAGE, message=f"FireBIM refused this app: {error}", signed_in=True)
+    return render_template_string(PAGE, me=me, models=models, demo=demo, signed_in=True)
 
 
 @app.route("/login")

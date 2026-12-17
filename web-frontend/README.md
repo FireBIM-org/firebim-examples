@@ -41,5 +41,6 @@ FireBIM session lasts that is a quick redirect without a password. When you host
 | The user withdrew the app's access, or the FireBIM session ended | The refresh fails with `invalid_grant`; the app drops the tokens and asks the user to sign in again |
 | A scope is refused (`invalid_scope`) | The sign-in returns with that error and the app says so |
 | The user declines on the consent screen (`access_denied`) | It says so |
-| The API answers 403, for example for `GET /demo/approved` in an unapproved app | It says the data is not available to this app |
+| The API answers 403 `INSUFFICIENT_SCOPE`, for example for `GET /demo/approved` in an unapproved app | It says the data is not available to this app |
+| The API answers 403 with another code, for example because the app is suspended | It shows the API's reason and stops |
 | Sign out | It ends the session at FireBIM and comes back |
