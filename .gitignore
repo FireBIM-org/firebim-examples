@@ -1,0 +1,13 @@
+# Credentials and keys: never commit them.
+.env
+*.pem
+*.key
+private-key*.json
+
+# Build output and dependencies
+node_modules/
+dist/
+bin/
+obj/
+.venv/
+__pycache__/
