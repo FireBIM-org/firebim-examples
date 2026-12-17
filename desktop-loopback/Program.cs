@@ -25,6 +25,8 @@ var oidc = new OidcClient(new OidcClientOptions
     RedirectUri = browser.RedirectUri,
     PostLogoutRedirectUri = browser.RedirectUri,
     Browser = browser,
+    // The handler that adds the token and refreshes it on a 401 sends the requests through this one.
+    RefreshTokenInnerHttpHandler = new SocketsHttpHandler(),
 });
 
 var login = await SignIn();
