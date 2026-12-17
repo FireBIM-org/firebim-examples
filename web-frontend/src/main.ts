@@ -24,9 +24,15 @@ type Me = { username: string; scopes: string[] };
 type IfcModel = { filename: string };
 type Demo = { message: string };
 // Every refusal from the API has this body; "code" says why.
-type ApiError = { detail: string; code?: string };
+type ApiError = { detail: string; code?: string; max_age?: number };
 
 class SignInAgain extends Error {}
+// The user signed in through their company more than a day ago; refreshing does not help (see the README).
+class CompanySignInExpired extends Error {
+  constructor(readonly maxAge: number) {
+    super();
+  }
+}
 // The API refused the request, for example because this app is suspended or has reached its user limit.
 class Refused extends Error {
   constructor(readonly error: ApiError) {
@@ -73,17 +79,20 @@ async function errorOf(response: Response): Promise<ApiError> {
   return response.json().catch(() => ({ detail: `${response.status} ${response.statusText}` }));
 }
 
-// Returns the response body. Throws SignInAgain or Refused when the API refuses the request.
+// Returns the response body. Throws SignInAgain, CompanySignInExpired, or Refused when the API refuses the request.
 async function apiGet<T>(path: string): Promise<T> {
   const get = async (token: string) => fetch(`${apiUrl}${path}`, { headers: { Authorization: `Bearer ${token}` } });
   let response = await get(await getAccessToken());
   if (response.ok) return response.json();
   let error = await errorOf(response);
-  if (response.status === 401) {
+  if (response.status === 401 && error.code !== "REAUTH_REQUIRED") {
     // Refused although it had not expired by our clock (for example, revoked): refresh and try once more.
     response = await get(await getAccessToken(true));
     if (response.ok) return response.json();
     error = await errorOf(response);
+  }
+  if (response.status === 401 && error.code === "REAUTH_REQUIRED") {
+    throw new CompanySignInExpired(error.max_age ?? 86400);
   }
   if (response.status === 401) throw new SignInAgain();
   if (response.status === 403) throw new Refused(error);
@@ -101,6 +110,9 @@ async function apiGetIfAllowed<T>(path: string): Promise<T | null> {
   }
 }
 
+// Set when the user must sign in through their company again: the next sign-in asks for a fresh one.
+let freshSignIn: { max_age: number; login_hint?: string } | undefined;
+
 async function showUser() {
   try {
     const me = await apiGet<Me>("/users/me");
@@ -116,6 +128,14 @@ async function showUser() {
       : "The approved-apps demo needs the scope demo:approved, which only approved apps can get.";
     show("", true);
   } catch (error) {
+    if (error instanceof CompanySignInExpired) {
+      // Authorize again with max_age, and with the user's address as login_hint: without it the user lands on a
+      // password page instead of their company's sign-in. While they are signed in at their company, there is no page.
+      const user = await userManager.getUser();
+      freshSignIn = { max_age: error.maxAge, login_hint: user?.profile.email };
+      await userManager.removeUser();
+      return show("FireBIM needs a more recent sign-in through your company. Please sign in again.");
+    }
     if (error instanceof Refused) {
       // For example "This app is suspended": signing in again does not help, so show what the API said.
       for (const id of ["user", "models", "demo"]) element(id).textContent = "";
@@ -142,7 +162,7 @@ async function handleCallback() {
   await showUser();
 }
 
-element("sign-in").onclick = () => userManager.signinRedirect();
+element("sign-in").onclick = () => userManager.signinRedirect(freshSignIn);
 element("reload").onclick = () => showUser();
 // Ends the session at FireBIM too, then comes back to post_logout_redirect_uri.
 element("sign-out").onclick = () => userManager.signoutRedirect();

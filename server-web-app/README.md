@@ -44,4 +44,5 @@ than one server process, that lock must be one they share, for example in the da
 | The user declines on the consent screen (`access_denied`) | It says so |
 | The API answers 403 `INSUFFICIENT_SCOPE`, for example for `GET /demo/approved` in an unapproved app | It says the data is not available to this app |
 | The API answers 403 with another code, for example because the app is suspended | It shows the API's reason and stops |
+| The user's company sign-in is more than 24 hours old (401 `REAUTH_REQUIRED`) | It asks the user to sign in again; that sign-in sends `max_age` and `login_hint` |
 | Sign out | It forgets the tokens and ends the session at FireBIM |

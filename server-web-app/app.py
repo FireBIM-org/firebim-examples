@@ -76,6 +76,13 @@ class SignInAgain(Exception):
     """The user's tokens no longer work: they withdrew this app's access, or their FireBIM session ended."""
 
 
+class CompanySignInExpired(Exception):
+    """The user signed in through their company more than a day ago; refreshing does not help (see the README)."""
+
+    def __init__(self, max_age: int):
+        self.max_age = max_age
+
+
 class Refused(Exception):
     """The API refused the request (403), for example because this app is suspended or has reached its user limit."""
 
@@ -106,13 +113,15 @@ def access_token() -> str:
 
 
 def api_get(path: str):
-    """The response body. Raises SignInAgain or Refused when the API refuses the request."""
+    """The response body. Raises SignInAgain, CompanySignInExpired, or Refused when the API refuses the request."""
     response = requests.get(f"{API_URL}{path}", headers={"Authorization": f"Bearer {access_token()}"}, timeout=30)
     if response.status_code not in (401, 403):
         response.raise_for_status()
         return response.json()
     # Every refusal from the API has a JSON body with "detail" and a "code" that says why.
     error = response.json() if "json" in response.headers.get("Content-Type", "") else {}
+    if response.status_code == 401 and error.get("code") == "REAUTH_REQUIRED":
+        raise CompanySignInExpired(error.get("max_age", 86400))
     if response.status_code == 401:
         raise SignInAgain
     raise Refused(error.get("detail", response.reason), error.get("code"))
@@ -139,6 +148,11 @@ def index():
         demo = api_get_if_allowed("/demo/approved")
     except SignInAgain:
         return signed_out_page("Your FireBIM session has ended. Please sign in again.")
+    except CompanySignInExpired as error:
+        # Authorize again with max_age, and with the user's address as login_hint: without it the user lands on a
+        # password page instead of their company's sign-in. While they are signed in at their company, there is no page.
+        session["fresh_sign_in"] = {"max_age": error.max_age, "login_hint": current_token()["userinfo"].get("email")}
+        return signed_out_page("FireBIM needs a more recent sign-in through your company. Please sign in again.")
     except Refused as error:
         # For example "This app is suspended": signing in again does not help, so show what the API said.
         return render_template_string(PAGE, message=f"FireBIM refused this app: {error}", signed_in=True)
@@ -147,7 +161,8 @@ def index():
 
 @app.route("/login")
 def login():
-    return oauth.firebim.authorize_redirect(url_for("callback", _external=True))
+    # After a refused company sign-in, ask for a fresh one (max_age and login_hint, set in index).
+    return oauth.firebim.authorize_redirect(url_for("callback", _external=True), **session.pop("fresh_sign_in", {}))
 
 
 @app.route("/callback")

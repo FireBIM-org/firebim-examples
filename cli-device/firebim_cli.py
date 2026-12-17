@@ -31,6 +31,15 @@ class SignInAgain(Exception):
     """The saved login no longer works: the user withdrew the app's access, or the login expired."""
 
 
+class CompanySignInExpired(Exception):
+    """The user signed in through their company more than a day ago; refreshing does not help (see the README)."""
+
+
+def company_sign_in_expired(response: requests.Response) -> bool:
+    json = response.headers.get("Content-Type", "").startswith("application/json")
+    return response.status_code == 401 and json and response.json().get("code") == "REAUTH_REQUIRED"
+
+
 def save_token(token: dict, **_) -> None:
     TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
     # Readable by you only. A real tool can keep it in the system keychain instead (for example with `keyring`).
@@ -85,7 +94,7 @@ def api_get(client: OAuth2Session, path: str):
     try:
         # Authlib refreshes an expired access token before sending, and saves the new one through save_token.
         response = client.get(f"{API_URL}{path}", timeout=30)
-        if response.status_code == 401:
+        if response.status_code == 401 and not company_sign_in_expired(response):
             # Refused before it expired by our clock (for example, revoked): refresh and try once more.
             client.refresh_token()
             response = client.get(f"{API_URL}{path}", timeout=30)
@@ -93,6 +102,8 @@ def api_get(client: OAuth2Session, path: str):
         if error.error == "invalid_grant":
             raise SignInAgain from error
         raise
+    if company_sign_in_expired(response):
+        raise CompanySignInExpired
     if response.status_code == 401:
         raise SignInAgain
     if response.status_code == 403:
@@ -159,6 +170,14 @@ def main() -> None:
         # Typically the user removed this app's access, or the login was unused for too long.
         TOKEN_FILE.unlink(missing_ok=True)
         sys.exit("Your saved login no longer works. Run the command again to sign in.")
+    except CompanySignInExpired:
+        # The device flow cannot ask for a fresh sign-in: a device sign-in takes the sign-in of the browser it is
+        # approved in. So the user signs in again in that browser first, then repeats the device sign-in.
+        TOKEN_FILE.unlink(missing_ok=True)
+        sys.exit(
+            "FireBIM needs a more recent sign-in through your company. Sign in again in your browser, for example by "
+            "opening the FireBIM web app, then run this command again and approve it in the same browser."
+        )
 
 
 if __name__ == "__main__":

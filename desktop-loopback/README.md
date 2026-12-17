@@ -42,6 +42,7 @@ In PowerShell, set the variable with `$env:FIREBIM_CLIENT_ID = "..."` before `do
 | A scope is refused (`invalid_scope`) | It says so; ask only for scopes your app has been granted |
 | The user declines on the consent screen (`access_denied`) | It says so |
 | The API answers 403, for example for `GET /demo/approved` in an unapproved app | It says the data is not available to this app |
+| The user's company sign-in is more than 24 hours old (401 `REAUTH_REQUIRED`) | It signs the user in again through the browser with `max_age` and `login_hint` |
 | Sign out (`q`) | It ends the session at FireBIM through the browser |
 
 The example keeps the tokens in memory, so the user signs in again each time the app starts. To keep the login, store

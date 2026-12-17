@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Text.Json;
+using Duende.IdentityModel.Client;
 using Duende.IdentityModel.OidcClient;
 using Duende.IdentityModel.OidcClient.Browser;
 
@@ -62,6 +63,18 @@ while (true)
         api = ApiClient(login);
         continue;
     }
+    catch (CompanySignInExpiredException error)
+    {
+        // Authorize again with max_age, and with the user's address as login_hint: without it the user lands on a
+        // password page instead of their company's sign-in. While they are signed in at their company, no page shows.
+        Console.WriteLine("FireBIM needs a more recent sign-in through your company.");
+        var fresh = new Parameters { { "max_age", error.MaxAge.ToString() } };
+        fresh.AddOptional("login_hint", login.User.FindFirst("email")?.Value);
+        login = await SignIn(fresh);
+        if (login is null) return 1;
+        api = ApiClient(login);
+        continue;
+    }
 
     Console.Write("Press Enter to call the API again, or type q and Enter to sign out: ");
     if (Console.ReadLine() is null or "q") break;
@@ -72,9 +85,9 @@ await oidc.LogoutAsync(new LogoutRequest { IdTokenHint = login.IdentityToken });
 Console.WriteLine("Signed out.");
 return 0;
 
-async Task<LoginResult?> SignIn()
+async Task<LoginResult?> SignIn(Parameters? extra = null)
 {
-    var result = await oidc.LoginAsync();
+    var result = await oidc.LoginAsync(new LoginRequest { FrontChannelExtraParameters = extra ?? new Parameters() });
     if (!result.IsError) return result;
     Console.Error.WriteLine(result.Error switch
     {
@@ -95,13 +108,32 @@ HttpClient ApiClient(LoginResult result) => new(result.RefreshTokenHandler);
 async Task<JsonElement?> ApiGet(HttpClient api, string path)
 {
     using var response = await api.GetAsync($"{apiUrl}{path}");
-    if (response.StatusCode == HttpStatusCode.Unauthorized) throw new SignInAgainException();
+    if (response.StatusCode == HttpStatusCode.Unauthorized)
+    {
+        // A sign-in through the user's company is accepted for a day, and refreshing does not help (see the README).
+        // The API's refusals have a JSON body with "detail" and a "code" that says why.
+        var error = response.Content.Headers.ContentType?.MediaType == "application/json"
+            ? await response.Content.ReadFromJsonAsync<JsonElement>()
+            : default;
+        if (error.ValueKind == JsonValueKind.Object && error.TryGetProperty("code", out var code)
+            && code.GetString() == "REAUTH_REQUIRED")
+        {
+            var maxAge = error.TryGetProperty("max_age", out var value) ? value.GetInt32() : 86400;
+            throw new CompanySignInExpiredException(maxAge);
+        }
+        throw new SignInAgainException();
+    }
     if (response.StatusCode == HttpStatusCode.Forbidden) return null;
     response.EnsureSuccessStatusCode();
     return await response.Content.ReadFromJsonAsync<JsonElement>();
 }
 
 sealed class SignInAgainException : Exception;
+
+sealed class CompanySignInExpiredException(int maxAge) : Exception
+{
+    public int MaxAge { get; } = maxAge;
+}
 
 // Opens the system browser and waits for it to come back to http://127.0.0.1:<port>/callback/. The port is chosen
 // freely at start; FireBIM accepts any port on a registered loopback redirect URI, as RFC 8252 requires.

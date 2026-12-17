@@ -86,6 +86,7 @@ Access tokens last about 5 minutes. Each example shows how to handle these cases
 | A scope is refused | `invalid_scope` from the sign-in or the token endpoint | Ask only for the scopes your app has; for approval-required scopes, ask for approval |
 | The API needs a scope your token lacks | The API answers 403 with the code `INSUFFICIENT_SCOPE` and `WWW-Authenticate: Bearer error="insufficient_scope"` | Tell the user that part is not available, or ask for the scope at the next sign-in |
 | Your app is suspended, or has reached the user limit of unapproved apps | The API answers 403 with another code, such as `CLIENT_SUSPENDED` or `APP_USER_CAP_REACHED` | Show the user the API's `detail`; signing in again does not help |
+| The user's sign-in through their company is more than 24 hours old | The API answers 401 with the code `REAUTH_REQUIRED` | See [Company sign-ins last a day](#company-sign-ins-last-a-day) |
 | The user withdrew your app's access, or their session ended | Refreshing fails with `invalid_grant` | Drop the saved tokens and ask the user to sign in again; they will see the consent screen again |
 | The user declined on the consent screen | `access_denied` at the redirect | Tell the user the app cannot work without it |
 
@@ -94,6 +95,28 @@ The API's error responses are JSON with a `detail` for people and a `code` for y
 
 Users see the apps they have allowed under **Apps you have approved** in the account menu of the FireBIM web app,
 and can withdraw access there at any time.
+
+## Company sign-ins last a day
+
+When a user signed in through their company's sign-in, FireBIM accepts their tokens for 24 hours after that sign-in,
+in every app. After that every API call answers:
+
+```
+401
+WWW-Authenticate: Bearer error="insufficient_user_authentication", error_description="A more recent sign-in through your company is required", max_age="86400"
+{"detail": "...", "code": "REAUTH_REQUIRED", "max_age": 86400}
+```
+
+Refreshing the token does not help, and a saved login (`offline_access`) also works only for those 24 hours. Send
+the user through the authorization request again with `max_age` from the answer and `login_hint` set to the user's
+address (the `email` claim of the ID token). Without `login_hint` the user lands on a password page they cannot pass.
+While they are still signed in at their company, this shows no page.
+
+| Kind of app | What it does |
+| --- | --- |
+| Web app in the browser, web app with a backend, desktop app | Signs the user in again with `max_age` and `login_hint` |
+| Command-line tool (device flow) | The device flow cannot ask for a fresh sign-in. The tool asks the user to sign in again in their browser, for example by opening the FireBIM web app, and then to repeat the device sign-in in that browser |
+| Script or server with a service account | Not affected: client credentials have no user sign-in. Use a service account for anything unattended |
 
 ## Without a library: client credentials with curl
 

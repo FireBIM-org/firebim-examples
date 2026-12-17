@@ -43,4 +43,5 @@ FireBIM session lasts that is a quick redirect without a password. When you host
 | The user declines on the consent screen (`access_denied`) | It says so |
 | The API answers 403 `INSUFFICIENT_SCOPE`, for example for `GET /demo/approved` in an unapproved app | It says the data is not available to this app |
 | The API answers 403 with another code, for example because the app is suspended | It shows the API's reason and stops |
+| The user's company sign-in is more than 24 hours old (401 `REAUTH_REQUIRED`) | It asks the user to sign in again; that sign-in sends `max_age` and `login_hint` |
 | Sign out | It ends the session at FireBIM and comes back |
