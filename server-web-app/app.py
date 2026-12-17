@@ -7,7 +7,10 @@ and calls the FireBIM API for them. The tokens stay on the server; the browser o
 
 import os
 import secrets
+import threading
+import time
 
+import requests
 from authlib.integrations.flask_client import OAuth, OAuthError
 from flask import Flask, redirect, render_template_string, session, url_for
 
@@ -21,14 +24,19 @@ app.secret_key = os.environ["FLASK_SECRET_KEY"]
 # Tokens by session id. Kept in memory so the example stays small; a real app keeps them in its database or cache,
 # encrypted, so they survive a restart and work with more than one server process.
 TOKENS: dict[str, dict] = {}
+# One lock per session, so that two requests of one session never refresh at the same time. With more than one server
+# process, use a lock they share instead, for example a row lock in the database that holds the tokens.
+LOCKS: dict[str, threading.Lock] = {}
 
 
 def current_token() -> dict | None:
     return TOKENS.get(session.get("sid", ""))
 
 
-def save_token(token: dict, **_) -> None:
-    TOKENS[session["sid"]] = token
+def forget_tokens() -> None:
+    sid = session.pop("sid", "")
+    TOKENS.pop(sid, None)
+    LOCKS.pop(sid, None)
 
 
 oauth = OAuth(app)
@@ -38,9 +46,6 @@ oauth.register(
     client_secret=os.environ["FIREBIM_CLIENT_SECRET"],
     server_metadata_url=f"{ISSUER}/.well-known/openid-configuration",
     client_kwargs={"scope": SCOPE, "code_challenge_method": "S256"},
-    # Authlib refreshes an expired token before a request and hands the new one to update_token. FireBIM rotates
-    # refresh tokens: each works once, so always store the new token and use it from then on.
-    update_token=save_token,
 )
 
 PAGE = """<!doctype html>
@@ -63,7 +68,7 @@ PAGE = """<!doctype html>
 
 
 def signed_out_page(message: str):
-    TOKENS.pop(session.pop("sid", ""), None)
+    forget_tokens()
     return render_template_string(PAGE, message=message)
 
 
@@ -79,23 +84,38 @@ class Refused(Exception):
         self.code = code
 
 
+def access_token() -> str:
+    """An access token of this session that has not expired, refreshed first when needed. FireBIM rotates refresh
+    tokens: each works once, and sending one a second time ends the sign-in. So refresh under the session's lock, and
+    read the stored token only once holding it: another request may have refreshed it meanwhile."""
+    sid = session.get("sid", "")
+    with LOCKS.setdefault(sid, threading.Lock()):
+        token = TOKENS.get(sid)
+        if token is None:
+            raise SignInAgain
+        if token["expires_at"] < time.time() + 30:
+            try:
+                new = oauth.firebim.fetch_access_token(grant_type="refresh_token", refresh_token=token["refresh_token"])
+            except OAuthError as error:
+                if error.error == "invalid_grant":
+                    raise SignInAgain from error
+                raise
+            # Keep what the refresh response leaves out, such as the user's details from the sign-in.
+            token = TOKENS[sid] = {**token, **new}
+        return token["access_token"]
+
+
 def api_get(path: str):
     """The response body. Raises SignInAgain or Refused when the API refuses the request."""
-    try:
-        # Pass the stored token each time, so that a call after a refresh uses the new refresh token.
-        response = oauth.firebim.get(f"{API_URL}{path}", token=current_token(), timeout=30)
-    except OAuthError as error:
-        if error.error == "invalid_grant":
-            raise SignInAgain from error
-        raise
+    response = requests.get(f"{API_URL}{path}", headers={"Authorization": f"Bearer {access_token()}"}, timeout=30)
+    if response.status_code not in (401, 403):
+        response.raise_for_status()
+        return response.json()
+    # Every refusal from the API has a JSON body with "detail" and a "code" that says why.
+    error = response.json() if "json" in response.headers.get("Content-Type", "") else {}
     if response.status_code == 401:
         raise SignInAgain
-    if response.status_code == 403:
-        # Every refusal from the API has a JSON body with "detail" and a "code" that says why.
-        error = response.json() if "json" in response.headers.get("Content-Type", "") else {}
-        raise Refused(error.get("detail", response.reason), error.get("code"))
-    response.raise_for_status()
-    return response.json()
+    raise Refused(error.get("detail", response.reason), error.get("code"))
 
 
 def api_get_if_allowed(path: str):
@@ -142,14 +162,14 @@ def callback():
             return signed_out_page(f"FireBIM refused a scope this app asked for: {error.description}")
         raise
     session["sid"] = secrets.token_urlsafe(32)
-    save_token(token)
+    TOKENS[session["sid"]] = token
     return redirect(url_for("index"))
 
 
 @app.post("/logout")
 def logout():
     token = current_token()
-    TOKENS.pop(session.pop("sid", ""), None)
+    forget_tokens()
     if not token:
         return redirect(url_for("index"))
     # Also end the session at FireBIM, then come back here.

@@ -30,14 +30,15 @@ the variables from `.env.example` in your environment and run `python app.py`.
 
 The example keeps tokens in a dictionary in memory, so they are lost when it restarts. A real app stores them in its
 database or cache, encrypted, and runs behind HTTPS with a production web server. FireBIM rotates refresh tokens: each
-one works once, and using an old one again ends that sign-in. So always store the new tokens after a refresh,
-and make sure two requests for the same user do not refresh at the same time.
+one works once, and using an old one again ends that sign-in. So the example stores the new tokens after each refresh,
+and refreshes under a lock per session, so that two requests of one user never refresh at the same time. With more
+than one server process, that lock must be one they share, for example in the database that holds the tokens.
 
 ## What it shows
 
 | Situation | What the app does |
 | --- | --- |
-| The access token expires (after about 5 minutes) | Authlib refreshes it before the next API call and the app stores the new tokens |
+| The access token expires (after about 5 minutes) | The app refreshes it before the next API call, one refresh per session at a time, and stores the new tokens |
 | The user withdrew the app's access, or the session at FireBIM ended | The refresh fails with `invalid_grant`, or the API answers 401; the app forgets the tokens and asks the user to sign in again |
 | A scope is refused (`invalid_scope`) | The sign-in returns with that error and the app says so |
 | The user declines on the consent screen (`access_denied`) | It says so |
